@@ -1,0 +1,11 @@
+[project]
+name = "pilgrimage"
+version = "0.1.0"
+description = "Match people to experiences and people that fit the life-state they're in right now"
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic>=2",
+]
+
+[tool.uv]
+package = false
