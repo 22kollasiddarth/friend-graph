@@ -69,17 +69,33 @@ them; otherwise leave them empty.
 categorization."""
 
 
-def _converse(client: anthropic.Anthropic) -> list[tuple[str, str]]:
-    """Run the interactive conversation. Returns a plain (role, text) transcript."""
+def _converse(client: anthropic.Anthropic, prior_context: str | None = None) -> list[tuple[str, str]]:
+    """Run the interactive conversation. Returns a plain (role, text) transcript.
+
+    ``prior_context`` is an optional rendering of the person's journey -- when
+    present, the guide knows they've been here before and can reference it.
+    """
     transcript: list[tuple[str, str]] = []
     # The API requires the first message to be from the user; this hidden kickoff
     # just prompts the guide to open the conversation.
     messages: list[dict] = [{"role": "user", "content": "I'm ready to start."}]
 
-    print("\nGuide: Tell me a bit about where you're at right now -- what's going on in your life?\n")
-    transcript.append(("guide", "Tell me about where you're at right now."))
+    system = INTAKE_SYSTEM
+    if prior_context:
+        system += (
+            "\n\nThis person has used Pilgrimage before. Here is what you remember about their "
+            f"journey:\n{prior_context}\n\nGreet them as a returning person and ask what's shifted "
+            "since last time. Weave in what you remember where it's natural, but focus on their "
+            "present moment."
+        )
+        opener = "Welcome back. What's going on for you these days -- what's shifted since last time?"
+    else:
+        opener = "Tell me a bit about where you're at right now -- what's going on in your life?"
+
+    print(f"\nGuide: {opener}\n")
+    transcript.append(("guide", opener))
     user = input("You: ").strip()
-    messages.append({"role": "assistant", "content": "Tell me a bit about where you're at right now."})
+    messages.append({"role": "assistant", "content": opener})
     messages.append({"role": "user", "content": user})
     transcript.append(("you", user))
 
@@ -87,7 +103,7 @@ def _converse(client: anthropic.Anthropic) -> list[tuple[str, str]]:
         response = client.messages.create(
             model=MODEL,
             max_tokens=1024,
-            system=INTAKE_SYSTEM,
+            system=system,
             messages=messages,
         )
         text = "".join(b.text for b in response.content if b.type == "text").strip()
@@ -125,10 +141,12 @@ def extract_life_state(client: anthropic.Anthropic, transcript: list[tuple[str, 
     return life_state
 
 
-def run_intake(client: anthropic.Anthropic | None = None) -> LifeState:
+def run_intake(
+    client: anthropic.Anthropic | None = None, prior_context: str | None = None
+) -> LifeState:
     """Interview the person, then return the structured LifeState."""
     client = client or anthropic.Anthropic()
-    transcript = _converse(client)
+    transcript = _converse(client, prior_context=prior_context)
     print("(distilling your life-state...)\n")
     return extract_life_state(client, transcript)
 
@@ -136,26 +154,41 @@ def run_intake(client: anthropic.Anthropic | None = None) -> LifeState:
 def main() -> None:
     from dotenv import load_dotenv
 
+    from pilgrimage.catalog import SEED_CATALOG
+    from pilgrimage.matcher import match
+    from pilgrimage.memory import load_journey, record_entry, reflect_on_journey, reflection_as_context
+
     load_dotenv()
     if not os.environ.get("ANTHROPIC_API_KEY"):
         sys.exit("ANTHROPIC_API_KEY not set. Put it in a .env file or export it, then re-run.")
 
+    person_id = sys.argv[1] if len(sys.argv) > 1 else "me"
     client = anthropic.Anthropic()
-    life_state = run_intake(client)
+
+    # Longitudinal memory: load this person's journey and reflect on it so the
+    # whole session is informed by where they've been.
+    journey = load_journey(person_id)
+    prior_context = None
+    if journey.entries:
+        print(f"(welcome back -- recalling your journey across {len(journey.entries)} visit(s)...)")
+        prior_context = reflection_as_context(reflect_on_journey(journey, client=client))
+
+    life_state = run_intake(client, prior_context=prior_context)
 
     print("=" * 70)
     print("YOUR LIFE-STATE")
     print("=" * 70)
     print(life_state.model_dump_json(indent=2, exclude_none=True))
 
-    # Close the loop: match against the catalog right away.
-    from pilgrimage.catalog import SEED_CATALOG
-    from pilgrimage.matcher import match
-
     print("\nFinding experiences that fit this moment...\n")
-    for rank, r in enumerate(match(life_state, SEED_CATALOG, top_k=5, client=client), 1):
+    results = match(life_state, SEED_CATALOG, top_k=5, prior_context=prior_context, client=client)
+    for rank, r in enumerate(results, 1):
         print(f"{rank}. {r.experience.name}  (fit {r.fit}/100)")
         print(f"   {r.reasoning}\n")
+
+    # Record this moment on the person's journey for next time.
+    record_entry(person_id, life_state, [r.experience.name for r in results])
+    print(f"(saved to your journey as visit #{len(journey.entries) + 1})")
 
 
 if __name__ == "__main__":

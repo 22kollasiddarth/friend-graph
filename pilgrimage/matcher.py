@@ -69,6 +69,11 @@ want to go?
 - CONSTRAINTS: is it realistic given their time, budget, and location?
 - The narratives carry nuance the structured fields miss -- read them.
 
+If JOURNEY CONTEXT is provided, this person has used Pilgrimage before -- use it. Build on \
+threads that matter to them, account for how they've grown, and avoid re-surfacing something \
+that clearly didn't land. Don't let the past override the present moment, but let it inform \
+the choice between otherwise-close matches.
+
 Return the best matches ranked first. It is better to return a few strong matches than to \
 pad the list with weak ones. Each reasoning should speak to the person directly and \
 concretely about their moment, not in generalities."""
@@ -125,13 +130,21 @@ def match(
     life_state: LifeState,
     catalog: list[Experience],
     top_k: int = 5,
+    prior_context: str | None = None,
     client: anthropic.Anthropic | None = None,
 ) -> list[RankedExperience]:
-    """Rank the catalog against a life-state and return the top_k with reasoning."""
+    """Rank the catalog against a life-state and return the top_k with reasoning.
+
+    ``prior_context`` is an optional rendering of the person's journey (see
+    memory.reflection_as_context) -- when present, the matcher uses it to adapt
+    across sessions rather than treating the person as brand new.
+    """
     client = client or anthropic.Anthropic()
 
     catalog_block = "\n\n".join(_format_experience(i, e) for i, e in enumerate(catalog))
+    journey_block = f"JOURNEY CONTEXT (this person's history with Pilgrimage):\n{prior_context}\n\n" if prior_context else ""
     user = (
+        f"{journey_block}"
         "PERSON'S CURRENT LIFE-STATE:\n"
         f"{_format_life_state(life_state)}\n\n"
         "CATALOG OF EXPERIENCES:\n"
